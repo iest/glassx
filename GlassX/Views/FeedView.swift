@@ -223,6 +223,7 @@ struct FeedView<Header: View>: View {
             .scrollTargetLayout()
             .frame(maxWidth: 640)
             .frame(maxWidth: .infinity)
+            .background(FeedPixelAlignment().frame(width: 0, height: 0))
         }
         // Anchoring on the top visible post keeps the reader in place when posts are added above.
         .scrollPosition($position, anchor: .top)
@@ -391,6 +392,50 @@ struct FeedView<Header: View>: View {
                 }
         } else {
             Color.clear.frame(height: 40)
+        }
+    }
+}
+
+// AppKit can retain fractional bounds after scrolling or adjusting the anchor as rows change.
+private struct FeedPixelAlignment: NSViewRepresentable {
+    func makeNSView(context: Context) -> Observer { Observer() }
+    func updateNSView(_ view: Observer, context: Context) {}
+
+    final class Observer: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: nil)
+            NSObject.cancelPreviousPerformRequests(withTarget: self)
+            guard window != nil, let clip = enclosingScrollView?.contentView else { return }
+            clip.postsBoundsChangedNotifications = true
+            NotificationCenter.default.addObserver(self, selector: #selector(boundsChanged(_:)),
+                                                    name: NSView.boundsDidChangeNotification, object: clip)
+            scheduleAlignment(for: clip)
+        }
+
+        @objc private func boundsChanged(_ notification: Notification) {
+            guard let clip = notification.object as? NSClipView else { return }
+            scheduleAlignment(for: clip)
+        }
+
+        private func scheduleAlignment(for clip: NSClipView) {
+            NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(align), object: nil)
+            guard let scale = window?.backingScaleFactor else { return }
+            let y = clip.bounds.minY * scale
+            guard y != y.rounded() else { return }
+            perform(#selector(align), with: nil, afterDelay: 0.12)
+        }
+
+        @objc private func align() {
+            guard let scroll = enclosingScrollView, let scale = window?.backingScaleFactor else { return }
+            let clip = scroll.contentView
+            var bounds = clip.bounds
+            bounds.origin.y = (bounds.origin.y * scale).rounded() / scale
+            guard bounds.origin != clip.bounds.origin, clip.constrainBoundsRect(bounds).origin == bounds.origin else { return }
+            clip.scroll(to: bounds.origin)
+            scroll.reflectScrolledClipView(clip)
         }
     }
 }
